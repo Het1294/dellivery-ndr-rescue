@@ -80,10 +80,10 @@ export function makeApp(db: DB, svc: Service, pilot: Pilot, o: { evalHooks: bool
       }
       if (M === 'POST' && !(req.headers['content-type'] ?? '').startsWith('application/json')) throw new Http(415, 'JSON only'); // blocks cross-site form posts
       if (P === '/console') return html('console.html');
-      if (P === '/api/ops/state') return { pilot: { connected: !!pilot.tenant, error: pilot.error, polling: pilot.polling, seen: pilot.seen, last_poll: pilot.lastPoll, simulating: pilot.simulating }, llm: llmReady(), days: validDays(), brands: (await db.q("SELECT DISTINCT brand FROM conversations ORDER BY brand")).map((r) => r.brand) };
+      if (P === '/api/ops/state') return { pilot: { connected: !!pilot.tenant, error: pilot.error, polling: pilot.polling, seen: pilot.seen, last_poll: pilot.lastPoll, simulating: pilot.simulating }, sample: !pilot.tenant && pilot.sample, llm: llmReady(), days: validDays(), brands: (await db.q("SELECT DISTINCT brand FROM conversations ORDER BY brand")).map((r) => r.brand) };
       if (P === '/api/ops/metrics') return metrics(db, { source: q.get('source') ?? undefined, brand: q.get('brand') ?? undefined, simulated: q.get('simulated') ?? undefined });
       if (P === '/api/ops/conversations') {
-        const w = ['source = ?'], a: unknown[] = [q.get('source') === 'eval' ? 'eval' : 'pilot'];
+        const w = ['source = ?'], a: unknown[] = [['eval', 'sample'].includes(q.get('source') ?? '') ? q.get('source') : 'pilot'];
         for (const k of ['status', 'reason', 'brand', 'lang'] as const) if (q.get(k)) { w.push(`${k} = ?`); a.push(q.get(k)); }
         if (q.get('q')) { w.push('(LOWER(awb) LIKE ? OR LOWER(ndr) LIKE ?)'); const s = `%${q.get('q')!.toLowerCase().replace(/[%_]/g, '')}%`; a.push(s, s); }
         const size = 50, pg = Math.max(1, Number(q.get('page')) || 1);

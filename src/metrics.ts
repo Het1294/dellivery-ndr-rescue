@@ -3,7 +3,7 @@ import { costInr } from './agent/llm.ts';
 import type { DB } from './db.ts';
 
 export async function metrics(db: DB, f: { source?: string; brand?: string; simulated?: string } = {}) {
-  const w = ['c.source = ?'], a: unknown[] = [f.source === 'eval' ? 'eval' : 'pilot'];
+  const w = ['c.source = ?'], a: unknown[] = [f.source === 'eval' || f.source === 'sample' ? f.source : 'pilot'];
   if (f.brand) { w.push('c.brand = ?'); a.push(f.brand); }
   if (f.simulated === '0') w.push('c.simulated = 0');
   const W = w.join(' AND ');

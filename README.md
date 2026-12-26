@@ -51,6 +51,10 @@ The second call returns after the TMS write is finished. If the TMS stays down f
 
 Outbound voice calls are not built.
 
+## If the TMS sandbox gives no key
+
+The app asks for a key every minute. Until it gets one, the console shows 120 shipments from the pilot pack on a built-in stand-in TMS, under a clear **Sample data** banner. They have their own source and never count in pilot metrics. The test hooks are not affected: they always use the real TMS with the key in the request.
+
 ## Eval results, read honestly
 
 - **300 pack conversations: 300 correct.** This is the set used while building, and it holds only 130 distinct conversations.

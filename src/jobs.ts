@@ -5,10 +5,11 @@ import { config } from './config.ts';
 import { kvGet, kvSet } from './db.ts';
 import { log } from './pii.ts';
 import { TMSClient } from './tms/client.ts';
+import { startSample } from './sample.ts';
 import type { Service } from './service.ts';
 
 export class Pilot {
-  svc: Service; tenant = ''; error = ''; lastPoll = 0; polling = false; seen = 0; simulating = 0;
+  svc: Service; tenant = ''; error = ''; lastPoll = 0; polling = false; seen = 0; simulating = 0; sample = false;
   constructor(svc: Service) { this.svc = svc; }
   private secret = () => createHash('sha256').update('hook:' + config.appSecret).digest('hex').slice(0, 32);
   checkHook = (s: string) => s === this.secret();
@@ -45,6 +46,11 @@ export class Pilot {
     } catch (e: any) { this.error = `poll: ${e?.message ?? e}`; log('poll.failed', { error: this.error }); }
     finally { this.polling = false; }
   }
+  /** No key yet: show labelled sample shipments so the console is usable. Real data takes over as soon as a key works. */
+  async pollOrSample() {
+    await this.poll();
+    if (!this.tenant && !this.sample) { await startSample(this.svc); this.sample = true; }
+  }
   /** The body only tells us which shipment to look up; the facts come from the TMS. */
   async hook(body: any) {
     const awb = body?.awb ?? body?.data?.awb ?? body?.ndr?.awb ?? body?.event?.awb;
@@ -57,7 +63,7 @@ export class Pilot {
   async simulate(n: number) {
     if (this.simulating) return 0;
     const samples = readFileSync(new URL('../data/sample_conversations.jsonl', import.meta.url), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((s) => s.customer_turns.length);
-    const open = await this.svc.db.q("SELECT id, reason FROM conversations WHERE source = 'pilot' AND status = 'contacted' AND human = 0 ORDER BY created_at DESC LIMIT 400");
+    const open = await this.svc.db.q("SELECT id, reason FROM conversations WHERE source = ? AND status = 'contacted' AND human = 0 ORDER BY created_at DESC LIMIT 400", [this.tenant ? 'pilot' : 'sample']);
     const pairs: [string, any][] = [];
     for (const r of open.sort(() => Math.random() - 0.5)) { if (pairs.length >= n) break; const fit = samples.filter((s) => s.reason_code === r.reason); if (fit.length) pairs.push([r.id, fit[Math.floor(Math.random() * fit.length)]]); }
     this.simulating = pairs.length;
@@ -74,7 +80,7 @@ export class Pilot {
   run() {
     const every = (ms: number, fn: () => Promise<unknown>) => { let busy = false; setInterval(async () => { if (busy) return; busy = true; try { await fn(); } catch (e: any) { log('job.error', { error: String(e?.message ?? e) }); } busy = false; }, ms).unref(); };
     every(30_000, () => this.svc.resumePending());
-    if (config.pilot) { void this.poll(); every(60_000, async () => { await this.svc.sweepSilent(); if (!this.tenant) await this.poll(); }); every(config.pollMinutes * 60_000, () => this.poll()); }
+    if (config.pilot) { void this.pollOrSample(); every(60_000, async () => { await this.svc.sweepSilent(); if (!this.tenant) await this.pollOrSample(); }); every(config.pollMinutes * 60_000, () => this.poll()); }
     if (config.publicUrl.startsWith('https')) every(10 * 60_000, () => fetch(`${config.publicUrl}/healthz`, { signal: AbortSignal.timeout(20_000) })); // keeps a free instance awake
   }
 }

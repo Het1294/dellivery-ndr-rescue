@@ -59,9 +59,11 @@ export class MockTMS {
     this.url = `http://127.0.0.1:${(this.server.address() as any).port}`;
     return this;
   }
-  private apply(s: Ship, op: string, d: any): { code: number; body: any } {
+  /** Puts back a write that an earlier process made. */
+  replay(key: string, awb: string, op: string, d: any, idemKey: string) { const s = this.tenants.get(key)?.get(awb); if (s) this.idem.set(`${key}:${idemKey}`, this.apply(s, op, d, true)); }
+  private apply(s: Ship, op: string, d: any, trusted = false): { code: number; body: any } {
     const no = (code: string) => ({ code: 422, body: { error: { code, message: code } } }), t = (type: string) => { s.writes++; s.timeline.push({ type, at: new Date(now()).toISOString(), ...d }); return { code: 200, body: { ok: true, status: s.status } }; };
-    if (op === 'reattempt') { if (dayProblem(d.date) || !SLOTS.includes(d.slot)) return no('INVALID_DATE'); s.bookings.push(d); s.status = 'reattempt_scheduled'; return t('reattempt'); }
+    if (op === 'reattempt') { if ((!trusted && dayProblem(d.date)) || !SLOTS.includes(d.slot)) return no('INVALID_DATE'); s.bookings.push(d); s.status = 'reattempt_scheduled'; return t('reattempt'); }
     if (op === 'address') { if (!/^\d{6}$/.test(d.pincode) || this.unserviceable.has(d.pincode)) return no('PINCODE_NOT_SERVICEABLE'); s.address = d; return t('address'); }
     if (op === 'payment-mode') { if (d.mode !== 'prepaid') return no('INVALID_MODE'); s.mode = 'prepaid'; return t('payment_mode'); }
     if (op === 'rto') { s.rto = d.reason; s.status = 'rto_confirmed'; return t('rto'); }

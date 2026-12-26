@@ -19,7 +19,7 @@ interface State {
   confused: number; offTopic: number; pinFails: number; askedAddr?: boolean; addrOk?: boolean; okPin?: string; okCity?: string;
 }
 export interface Conv {
-  id: string; source: 'pilot' | 'eval'; tenant: string; awb: string; ndr: NDR; brand: string; reason: string; status: string; outcome: string | null;
+  id: string; source: 'pilot' | 'eval' | 'sample'; tenant: string; awb: string; ndr: NDR; brand: string; reason: string; status: string; outcome: string | null;
   lang: Lang; state: State; human: boolean; reminded: boolean; replied: boolean; simulated: boolean; created_at: number; last_out_at: number | null; resolved_at: number | null;
 }
 export type Outgoing = { text: string };
@@ -50,6 +50,7 @@ export class Service {
     }
     return t;
   }
+  useClient(tenant: string, c: TMSClient) { this.clients.set(tenant, c); }
   async client(tenant: string): Promise<TMSClient> {
     const hit = this.clients.get(tenant);
     if (hit) return hit;
@@ -113,7 +114,7 @@ export class Service {
     const body = reminder && c.state.stage === 'confirm' ? this.confirmText(c) : say(this.openingKey(c.ndr), c.lang, v);
     return `${head}\n${body}\n${say('footer', c.lang)}${hint}`;
   }
-  async start(source: 'pilot' | 'eval', tenant: string, ndr: NDR): Promise<{ conv: Conv; out: Outgoing[] } | null> {
+  async start(source: 'pilot' | 'eval' | 'sample', tenant: string, ndr: NDR): Promise<{ conv: Conv; out: Outgoing[] } | null> {
     const b = await brandConfig(this.db, ndr.brand);
     const pref = (ndr.customer.preferred_language ?? 'en').toLowerCase();
     let lang: Lang = pref.startsWith('hing') ? 'hinglish' : pref.startsWith('hi') ? 'hi' : pref.startsWith('ta') ? 'ta' : 'en';

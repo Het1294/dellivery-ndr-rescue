@@ -23,6 +23,17 @@ test('hooks off by flag, console needs the password, keys are not stored in clea
   await r.svc.addTenant('super-secret-key'); assert.ok(!JSON.stringify(await r.db.q('SELECT * FROM kv')).includes('super-secret-key'));
   s.app.closeAllConnections(); s.app.close(); await r.close();
 });
+test('no TMS key: labelled sample data, kept apart from the pilot, survives a restart; test hooks still use the real TMS', async () => {
+  const { startSample, SAMPLE } = await import('../src/sample.ts'); const r = await rig(), s = await up(r, { evalHooks: true });
+  await startSample(r.svc);
+  const get = async (u: string) => (await fetch(s.base + '/api/ops/' + u)).json() as any;
+  assert.equal((await get('metrics?source=sample')).contacted, 120); assert.equal((await get('metrics')).contacted, 0);
+  const id = (await r.db.q("SELECT id FROM conversations WHERE source = 'sample' AND reason = 'CUSTOMER_NOT_REACHABLE' LIMIT 1"))[0]!.id;
+  await r.svc.receive(id, 'day after tomorrow evening'); await r.svc.receive(id, 'yes'); const c = (await r.svc.get(id))!; assert.equal(c.outcome, 'reattempt');
+  assert.match(JSON.stringify(await (await r.svc.client(SAMPLE)).shipment(c.awb)), /reattempt_scheduled/);
+  const n = r.tms.add('kk'), a = await s.post('/api/eval/conversations', { awb: n.awb, tms_api_key: 'kk' }); assert.equal(a.code, 200); assert.equal((await get('metrics?source=eval')).contacted, 1);
+  s.app.closeAllConnections(); s.app.close(); await r.close();
+});
 test('poll and webhook deliver the same NDR: one conversation', async () => {
   const r = await rig(), p = new Pilot(r.svc); for (let i = 0; i < 70; i++) r.tms.add('pilot'); p.tenant = await r.svc.addTenant('pilot');
   await p.poll(); const awb = [...r.tms.tenants.get('pilot')!.keys()][0]; await p.hook({ data: { awb } }); await p.poll();
