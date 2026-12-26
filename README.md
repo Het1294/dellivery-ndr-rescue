@@ -2,7 +2,7 @@
 
 An AI agent that messages customers after a failed cash-on-delivery attempt, agrees a fix in English, Hinglish, Hindi or Tamil, and saves the result to Dellivery's transport system (TMS). The NDR desk can watch every chat and take over.
 
-- **Live app:** `<your URL>` · console at `/console` · health at `/healthz`
+- **Live app:** `https://dellivery-ndr-rescue-fzgd.onrender.com` · console at `/console` · health at `/healthz`
 - **Docs:** [discovery note](docs/discovery.md) · [architecture and decisions](docs/architecture.md) · eval reports: [300 pack conversations](eval/report-pack.md), [our harder set](eval/report-hard.md)
 
 ## Run it
