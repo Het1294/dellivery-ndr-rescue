@@ -53,7 +53,7 @@ Outbound voice calls are not built.
 
 ## If the TMS sandbox gives no key
 
-The app asks for a key every minute. Until it gets one, the console shows 120 shipments from the pilot pack on a built-in stand-in TMS, under a clear **Sample data** banner. They have their own source and never count in pilot metrics. The test hooks are not affected: they always use the real TMS with the key in the request.
+The app asks for a key every three minutes. Until it gets one, the console shows 120 shipments from the pilot pack on a built-in stand-in TMS, under a clear **Sample data** banner. They have their own source and never count in pilot metrics. The test hooks are not affected: they always use the real TMS with the key in the request.
 
 ## Eval results, read honestly
 

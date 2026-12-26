@@ -28,6 +28,16 @@ const card = (c: any) => ({ id: c.id, awb: c.awb, brand: c.brand, reason: c.reas
 
 export function makeApp(db: DB, svc: Service, pilot: Pilot, o: { evalHooks: boolean; password?: string }) {
   const started = Date.now();
+  // Answers are reused until something changes, so polling browsers do not keep a serverless database awake.
+  const cache = new Map<string, { v: number; out: unknown }>();
+  const memo = async <T,>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const v = svc.version, hit = cache.get(key);
+    if (hit && hit.v === v) return hit.out as T;
+    const out = await fn();
+    if (cache.size > 300) cache.clear();
+    cache.set(key, { v, out });
+    return out;
+  };
   const conv = async (id: string): Promise<Conv> => { const c = await svc.get(id); if (!c) throw new Http(404, 'conversation not found'); return c; };
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<unknown> {
@@ -66,9 +76,9 @@ export function makeApp(db: DB, svc: Service, pilot: Pilot, o: { evalHooks: bool
     // ----- customer channel: the conversation id is an unguessable link token -----
     if ((m = P.match(/^\/chat\/(\w+)$/)) && M === 'GET') return html('chat.html');
     if ((m = P.match(/^\/api\/chat\/(\w+)$/))) {
-      const c = await conv(m[1]!);
-      if (M === 'POST') { const b = await readBody(req); if (typeof b.text !== 'string' || !b.text.trim()) throw new Http(400, 'text is required'); await svc.receive(c.id, b.text); }
-      return { brand: c.brand, status: (await conv(c.id)).status, messages: (await svc.messages(c.id)).map((x) => ({ from: x.sender === 'customer' ? 'me' : x.sender, text: x.text, at: Number(x.at) })) };
+      const id = m[1]!;
+      if (M === 'POST') { const b = await readBody(req); if (typeof b.text !== 'string' || !b.text.trim()) throw new Http(400, 'text is required'); await conv(id); await svc.receive(id, b.text); }
+      return memo(`chat:${id}`, async () => { const c = await conv(id); return { brand: c.brand, status: c.status, messages: (await svc.messages(c.id)).map((x) => ({ from: x.sender === 'customer' ? 'me' : x.sender, text: x.text, at: Number(x.at) })) }; });
     }
     if ((m = P.match(/^\/api\/webhooks\/tms\/(\w+)$/)) && M === 'POST') { if (!pilot.checkHook(m[1]!)) throw new Http(404, 'not found'); const b = await readBody(req); void pilot.hook(b).catch((e) => log('webhook.error', { error: String(e?.message) })); return { ok: true }; }
 
@@ -80,9 +90,9 @@ export function makeApp(db: DB, svc: Service, pilot: Pilot, o: { evalHooks: bool
       }
       if (M === 'POST' && !(req.headers['content-type'] ?? '').startsWith('application/json')) throw new Http(415, 'JSON only'); // blocks cross-site form posts
       if (P === '/console') return html('console.html');
-      if (P === '/api/ops/state') return { pilot: { connected: !!pilot.tenant, error: pilot.error, polling: pilot.polling, seen: pilot.seen, last_poll: pilot.lastPoll, simulating: pilot.simulating }, sample: !pilot.tenant && pilot.sample, llm: llmReady(), days: validDays(), brands: (await db.q("SELECT DISTINCT brand FROM conversations ORDER BY brand")).map((r) => r.brand) };
-      if (P === '/api/ops/metrics') return metrics(db, { source: q.get('source') ?? undefined, brand: q.get('brand') ?? undefined, simulated: q.get('simulated') ?? undefined });
-      if (P === '/api/ops/conversations') {
+      if (P === '/api/ops/state') return { pilot: { connected: !!pilot.tenant, error: pilot.error, polling: pilot.polling, seen: pilot.seen, last_poll: pilot.lastPoll, simulating: pilot.simulating }, sample: !pilot.tenant && pilot.sample, llm: llmReady(), days: validDays(), brands: await memo('brands', async () => (await db.q('SELECT DISTINCT brand FROM conversations ORDER BY brand')).map((r) => r.brand)) };
+      if (P === '/api/ops/metrics') return memo(req.url!, () => metrics(db, { source: q.get('source') ?? undefined, brand: q.get('brand') ?? undefined, simulated: q.get('simulated') ?? undefined }));
+      if (P === '/api/ops/conversations') return memo(req.url!, async () => {
         const w = ['source = ?'], a: unknown[] = [['eval', 'sample'].includes(q.get('source') ?? '') ? q.get('source') : 'pilot'];
         for (const k of ['status', 'reason', 'brand', 'lang'] as const) if (q.get(k)) { w.push(`${k} = ?`); a.push(q.get(k)); }
         if (q.get('q')) { w.push('(LOWER(awb) LIKE ? OR LOWER(ndr) LIKE ?)'); const s = `%${q.get('q')!.toLowerCase().replace(/[%_]/g, '')}%`; a.push(s, s); }
@@ -90,10 +100,11 @@ export function makeApp(db: DB, svc: Service, pilot: Pilot, o: { evalHooks: bool
         const total = Number((await db.q(`SELECT COUNT(*) AS n FROM conversations WHERE ${w.join(' AND ')}`, a))[0]!.n);
         const rows = await db.q(`SELECT * FROM conversations WHERE ${w.join(' AND ')} ORDER BY CASE WHEN status = 'needs_human' THEN 0 WHEN status = 'human' THEN 1 WHEN replied = 1 THEN 2 ELSE 3 END, updated_at DESC, id LIMIT ${size} OFFSET ${(pg - 1) * size}`, a);
         return { total, page: pg, pages: Math.max(1, Math.ceil(total / size)), items: rows.map(card) };
-      }
+      });
       if ((m = P.match(/^\/api\/ops\/conversations\/(\w+)(?:\/(\w+))?$/))) {
-        const c = await conv(m[1]!), act = m[2];
-        if (M === 'GET' && !act) return { ...card({ ...c, updated_at: 0, attempted_at: c.ndr.attempted_at ? Date.parse(c.ndr.attempted_at) : null }), phone: maskPhone(c.ndr.customer.phone), address: c.ndr.address, remark: c.ndr.courier_remark, amount: c.ndr.cod_amount, items: c.ndr.items, saved: c.state.done, saving: !!c.state.committing, messages: (await svc.messages(c.id)).map((x) => ({ from: x.sender, text: x.text, at: Number(x.at) })), timeline: await svc.timeline(c) };
+        const id = m[1]!, act = m[2];
+        if (M === 'GET' && !act) return memo(`ops:${id}`, async () => { const c = await conv(id); return { ...card({ ...c, updated_at: 0, attempted_at: c.ndr.attempted_at ? Date.parse(c.ndr.attempted_at) : null }), phone: maskPhone(c.ndr.customer.phone), address: c.ndr.address, remark: c.ndr.courier_remark, amount: c.ndr.cod_amount, items: c.ndr.items, saved: c.state.done, saving: !!c.state.committing, messages: (await svc.messages(c.id)).map((x) => ({ from: x.sender, text: x.text, at: Number(x.at) })), timeline: await svc.timeline(c) }; });
+        const c = await conv(id);
         if (M === 'GET' && act === 'shipment') return (await svc.client(c.tenant)).shipment(c.awb);
         if (M !== 'POST') throw new Http(405, 'method not allowed');
         const b = await readBody(req); let err: string | null = null;

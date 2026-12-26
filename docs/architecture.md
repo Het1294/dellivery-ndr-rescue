@@ -41,6 +41,10 @@ flowchart LR
 | Polling plus webhook | The webhook drops events | A full feed read takes about 2 to 3 minutes |
 | One server process | Simple; the lock is in memory | Scaling out needs a database lock |
 
+## Staying inside free hosting
+
+The free database sleeps when nobody queries it, and its monthly hours run out if it never sleeps. So background jobs remember in memory whether there is work, and console reads are cached until something changes. An idle app makes no database queries (tested in `test/http.test.ts`).
+
 ## Known limits
 
 - The TMS docs give no response schemas. The client accepts several shapes; run `npm run smoke` after any TMS change.

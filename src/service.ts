@@ -35,6 +35,10 @@ export class Service {
   private clients = new Map<string, TMSClient>();
   private seq = 0;
   private pins = new Map<string, { serviceable: boolean; city?: string; at: number }>();
+  /** Goes up on every change. Reads are cached against it, so an idle app or an open console never wakes the database. */
+  version = 0;
+  /** Background work is remembered in memory. Both start true so that a restart always looks once. */
+  mayHavePending = true; mayHaveSilent = true;
   tmsBase: string; backoffMs: number;
   constructor(db: DB, o: { tmsBase?: string; backoffMs?: number } = {}) { this.db = db; this.tmsBase = o.tmsBase ?? config.tmsBase; this.backoffMs = o.backoffMs ?? 300; }
 
@@ -77,11 +81,14 @@ export class Service {
   }
   async get(id: string): Promise<Conv | null> { const r = (await this.db.q('SELECT * FROM conversations WHERE id = ?', [id]))[0]; return r ? this.hydrate(r) : null; }
   async save(c: Conv) {
+    if (c.source === 'pilot' && (c.status === 'contacted' || c.status === 'active')) this.mayHaveSilent = true;
     await this.db.q('UPDATE conversations SET status=?, outcome=?, lang=?, state=?, human=?, reminded=?, replied=?, simulated=?, updated_at=?, last_out_at=?, resolved_at=? WHERE id=?',
       [c.status, c.outcome, c.lang, JSON.stringify(c.state), +c.human, +c.reminded, +c.replied, +c.simulated, now(), c.last_out_at, c.resolved_at, c.id]);
+    this.version++;
   }
   async event(c: { id: string | null; tenant: string; awb: string }, type: string, detail: Record<string, unknown> = {}) {
     await this.db.q('INSERT INTO events (id, conv_id, tenant, awb, type, detail, at, seq) VALUES (?,?,?,?,?,?,?,?)', [randomUUID(), c.id, c.tenant, c.awb, type, JSON.stringify(detail), now(), ++this.seq % 1e9]);
+    this.version++;
   }
   private async addMessage(c: Conv, sender: 'agent' | 'customer' | 'desk', text: string) {
     await this.db.q('INSERT INTO messages (id, conv_id, seq, sender, text, at) SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?, CAST(? AS DOUBLE PRECISION) FROM messages WHERE conv_id = ?', [randomUUID(), c.id, sender, text, now(), c.id]);
@@ -470,6 +477,7 @@ export class Service {
     if (!row) return { status: 'conflict' };
     if (row.status === 'done') return { status: 'done' };
     if (row.status === 'rejected') await this.db.q("UPDATE writes SET status = 'pending', guard = ? WHERE idem_key = ?", [guard, key]);
+    this.mayHavePending = true;
     const tms = await this.client(c.tenant);
     const done = async (how: string) => {
       await this.db.q("UPDATE writes SET status = 'done', tries = tries + 1, error = NULL, done_at = ? WHERE idem_key = ?", [now(), key]);
@@ -502,7 +510,10 @@ export class Service {
   // ---------- background work ----------
   /** Resume writes left open by a TMS outage or a restart. */
   async resumePending() {
-    for (const r of await this.db.q("SELECT DISTINCT conv_id FROM writes WHERE status = 'pending' LIMIT 20")) await this.lock(r.conv_id, async () => {
+    if (!this.mayHavePending) return;
+    const open = await this.db.q("SELECT DISTINCT conv_id FROM writes WHERE status = 'pending' LIMIT 20");
+    if (!open.length) this.mayHavePending = false;
+    for (const r of open) await this.lock(r.conv_id, async () => {
       const c = await this.get(r.conv_id);
       if (!c) return;
       if (c.state.committing) { await this.commit(c, []); await this.save(c); }
@@ -511,6 +522,9 @@ export class Service {
   }
   /** One reminder, then the desk. Never a second reminder. */
   async sweepSilent() {
+    if (!this.mayHaveSilent) return;
+    this.mayHaveSilent = (await this.db.q("SELECT id FROM conversations WHERE source = 'pilot' AND status IN ('contacted','active') LIMIT 1")).length > 0;
+    if (!this.mayHaveSilent) return;
     const t = now(), h = istHour(), quiet = config.quietStart > config.quietEnd ? h >= config.quietStart || h < config.quietEnd : false;
     if (!quiet) for (const r of await this.db.q("SELECT id FROM conversations WHERE source = 'pilot' AND status IN ('contacted','active') AND human = 0 AND reminded = 0 AND last_out_at < ? LIMIT 200", [t - config.reminderAfterMin * 60_000])) await this.remind(r.id);
     for (const r of await this.db.q("SELECT id FROM conversations WHERE source = 'pilot' AND status IN ('contacted','active') AND human = 0 AND reminded = 1 AND last_out_at < ? LIMIT 200", [t - config.handoffAfterMin * 60_000])) await this.giveUp(r.id);

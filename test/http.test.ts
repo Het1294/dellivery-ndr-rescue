@@ -39,3 +39,17 @@ test('poll and webhook deliver the same NDR: one conversation', async () => {
   await p.poll(); const awb = [...r.tms.tenants.get('pilot')!.keys()][0]; await p.hook({ data: { awb } }); await p.poll();
   assert.equal((await r.db.q('SELECT id FROM conversations')).length, 70); await r.close();
 });
+test('idle app and open browsers make no database queries, so a serverless database can sleep', async () => {
+  const r = await rig(), s = await up(r, { evalHooks: true }); for (let i = 0; i < 5; i++) r.tms.add('pilot'); s.p.tenant = await r.svc.addTenant('pilot');
+  await s.p.poll(); const id = (await r.db.q('SELECT id FROM conversations LIMIT 1'))[0]!.id;
+  await r.svc.receive(id, 'day after tomorrow evening'); await r.svc.receive(id, 'yes');
+  await r.db.q("UPDATE conversations SET status = 'resolved'");
+  const urls = ['/api/ops/state', '/api/ops/metrics', '/api/ops/conversations?page=1', `/api/ops/conversations/${id}`, `/api/chat/${id}`, '/healthz'];
+  const round = async () => { for (const u of urls) assert.equal((await fetch(s.base + u)).status, 200); await r.svc.resumePending(); await r.svc.sweepSilent(); await s.p.poll(); };
+  await round();
+  const real = r.db.q; let n = 0; r.db.q = (...a: any[]) => { n++; return (real as any)(...a); };
+  await round(); await round(); assert.equal(n, 0);
+  r.db.q = real; await r.svc.takeover(id, true); // a change must show at once
+  assert.equal(((await (await fetch(s.base + `/api/ops/conversations/${id}`)).json()) as any).human, true);
+  s.app.closeAllConnections(); s.app.close(); await r.close();
+});

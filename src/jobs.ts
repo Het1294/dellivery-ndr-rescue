@@ -10,6 +10,7 @@ import type { Service } from './service.ts';
 
 export class Pilot {
   svc: Service; tenant = ''; error = ''; lastPoll = 0; polling = false; seen = 0; simulating = 0; sample = false;
+  private known: Set<string> | null = null; private savedChecked = false;
   constructor(svc: Service) { this.svc = svc; }
   private secret = () => createHash('sha256').update('hook:' + config.appSecret).digest('hex').slice(0, 32);
   checkHook = (s: string) => s === this.secret();
@@ -19,7 +20,8 @@ export class Pilot {
     try {
       if (config.tmsKey) this.tenant = await this.svc.addTenant(config.tmsKey);
       else {
-        const saved = await kvGet(this.svc.db, 'pilot_tenant');
+        const saved = this.savedChecked ? undefined : await kvGet(this.svc.db, 'pilot_tenant');
+        this.savedChecked = true;
         if (saved) { await this.svc.client(saved); this.tenant = saved; }
         else if (config.tmsAutoProvision) { this.tenant = await this.svc.addTenant(await TMSClient.provision('ndr-rescue-pilot', this.svc.tmsBase)); await kvSet(this.svc.db, 'pilot_tenant', this.tenant); }
         else { this.error = 'TMS_API_KEY is not set'; return false; }
@@ -37,7 +39,7 @@ export class Pilot {
     if (this.polling || !(await this.connect())) return;
     this.polling = true; this.seen = 0;
     try {
-      const have = new Set((await this.svc.db.q("SELECT ndr_id FROM conversations WHERE source = 'pilot' AND tenant = ?", [this.tenant])).map((r) => r.ndr_id));
+      const have = (this.known ??= new Set((await this.svc.db.q("SELECT ndr_id FROM conversations WHERE source = 'pilot' AND tenant = ?", [this.tenant])).map((r) => r.ndr_id)));
       for await (const n of (await this.svc.client(this.tenant)).ndrFeed('open')) {
         this.seen++;
         if (!have.has(n.ndr_id) && have.size < config.maxPilotEvents) { have.add(n.ndr_id); await this.svc.start('pilot', this.tenant, n); }
@@ -80,7 +82,7 @@ export class Pilot {
   run() {
     const every = (ms: number, fn: () => Promise<unknown>) => { let busy = false; setInterval(async () => { if (busy) return; busy = true; try { await fn(); } catch (e: any) { log('job.error', { error: String(e?.message ?? e) }); } busy = false; }, ms).unref(); };
     every(30_000, () => this.svc.resumePending());
-    if (config.pilot) { void this.pollOrSample(); every(60_000, async () => { await this.svc.sweepSilent(); if (!this.tenant) await this.pollOrSample(); }); every(config.pollMinutes * 60_000, () => this.poll()); }
+    if (config.pilot) { void this.pollOrSample(); every(20 * 60_000, () => this.svc.sweepSilent()); every(3 * 60_000, async () => { if (!this.tenant) await this.pollOrSample(); }); every(config.pollMinutes * 60_000, () => this.poll()); }
     if (config.publicUrl.startsWith('https')) every(10 * 60_000, () => fetch(`${config.publicUrl}/healthz`, { signal: AbortSignal.timeout(20_000) })); // keeps a free instance awake
   }
 }
